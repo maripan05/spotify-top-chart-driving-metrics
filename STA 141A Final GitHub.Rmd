@@ -1,0 +1,447 @@
+---
+title: "STA 141A Final Project"
+author: ""
+date: "2026-06-06"
+output:
+  pdf_document:
+    latex_engine: xelatex
+mainfont: Times New Roman
+header-includes:
+  - \usepackage{titling}
+  - \pretitle{\begin{center}\LARGE\bfseries}
+  - \posttitle{\par\vspace{1em}\end{center}}
+  - \renewcommand{\normalsize}{\fontsize{12}{14}\selectfont}
+geometry: "left=1in,right=1in,top=1in,bottom=1in"
+---
+
+\bigskip
+
+\centerline{\textbf{\large Instructor: Dr. Akira Horiguchi (ahoriguchi@ucdavis.edu)}}
+
+\bigskip
+
+| Name | Email |
+|:--:|:--:|
+| Cheung, Sabrina | sabcheung@ucdavis.edu |
+| Pelled, Adi | apelled@ucdavis.edu |
+| Rostas, Natalia | narostas@ucdavis.edu |
+| Zolhof Panisset, Mariana | mzolhofpanisset@ucdavis.edu |
+
+\bigskip
+
+```{r, out.width="88%", fig.align='center', echo=FALSE}
+knitr::include_graphics("STA141Afinal.jpeg")
+```
+
+\pagebreak
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Executive Summary
+
+As the music industry changes and grows, metrics of success have shifted from the goal of large album sales to the daily engagement of streaming. Not only do artists and record companies need to sell records, they must also consider particular factors that can prompt song virality in order to consistently keep hitting the top charts. For artists and record labels, the Spotify Top Chart qualifying characteristics act as a primary indicator of the current trends to follow.
+
+More specifically, this project will analyze which streaming metrics (e.g., total streams, viral score, and stream change) are most strongly associated with chart position, an ordinal measure of success where lower values are preferred. To achieve this, we utilize the following primary research question: which streaming metrics best predict whether a song belongs in the Top 50 Spotify charts? We will also investigate how a song's genre and origin country relate to chart position. By tracking the rise and fall of songs as well as regional listening preferences, we hope to determine which particular characteristics are associated with songs that rank in the Spotify Top 50.
+
+To produce generalizable results, we first omit the variables track name and artist name. These variables would create a very large number of predictors and could lead to substantial overfitting while limiting the model's ability to generalize to new songs and artists. We additionally exclude the variables trend, popularity category, and longevity because they are constructed from or closely related to the outcome or other streaming variables, which could introduce redundancy. We are also mostly interested in "main" metrics such as stream count, virality score, etc., which are the most generalizable and fit our research questions most closely; thus, to maintain parsimony, we also exclude the rest.
+
+Because each observation already has a known chart outcome attached to it, this project utilizes a supervised learning framework. The analysis begins with exploratory data analysis (EDA) to better understand distributions, relationships, and potential data quality concerns. We then model chart success using multiple linear regression and logistic regression. To improve predictive performance and address potential overfitting, we also explore regularized logistic regression with k-fold cross-validation. Finally, we apply k-means clustering to identify whether songs naturally group together according to their streaming characteristics and chart performance.
+
+# Marginal Distributions and Data Cleaning
+
+```{r}
+library(tidyverse)
+library(MASS)
+library(car)
+library(patchwork)
+library(factoextra)
+library(glmnet)
+library(knitr)
+
+df <- read_csv("spotify_global_trends.csv", skip = 1)
+
+# keep columns of interest
+df_clean <- df |>
+  dplyr::select(pos, streams, stream_change, `7day`, viral_score, days, genre, country)
+```
+
+```{r}
+# cleaning code
+df_clean <- df |>
+  dplyr::select(pos, streams, stream_change, `7day`, viral_score, days, genre, country) |>
+  mutate(
+    country = case_when(
+      country == "England"   ~ "GB",
+      country == "Florida"   ~ "US",
+      country == "Culiacán"  ~ "MX",
+      country == "Monterrey" ~ "MX",
+      TRUE ~ country
+    ),
+    genre   = fct_lump_min(genre, min = 5),  # any genre with fewer than
+  # 5 songs goes into "Other"
+    genre   = as.factor(genre),
+    country = as.factor(country)
+  )
+
+kable(summary(df_clean), caption = NULL)
+```
+
+\begin{center}
+\textbf{Table 1. Key Summary Statistics}
+\end{center}
+
+# EDA
+
+Before fitting our predictive models, we must understand the underlying distributions of our key variables and explore initial relationships between predictors and our target response. Table 1 gives summary statistics, and Figures 1 and 2 show the distributions of the key numeric predictors.
+
+```{r, fig.width=6, fig.height=3}
+ggplot(df_clean, aes(x = streams)) +
+  geom_histogram(bins = 30, fill = "yellow", color = "black", alpha = 0.7) +
+  scale_x_continuous(labels = scales::comma) +
+  labs(title = "", x = "Streams", y = "Count") +
+  theme_minimal()
+```
+
+\begin{center}
+\textbf{Figure 1. Distribution of Total Streams}
+\end{center}
+
+The distribution is heavily right-skewed, indicating that a small number of songs accumulate disproportionately large streaming counts relative to the majority of tracks. Because of this skewness, a log transformation may improve model stability and better satisfy modeling assumptions.
+
+```{r, fig.width=6, fig.height=2.8}
+ggplot(df_clean, aes(x = viral_score)) +
+  geom_histogram(bins = 30, fill = "lightblue", color = "black") +
+  scale_x_continuous(labels = scales::comma) +
+  labs(title = "", x = "Viral score", y = "Count") +
+  theme_minimal()
+```
+
+\begin{center}
+\textbf{Figure 2. Distribution of Viral Scores}
+\end{center}
+
+The distribution of viral scores is also right-skewed, though less extreme than for total streams. Most viral scores cluster between 10,000,000 and 15,000,000.
+
+The boxplots in Figures 3 and 4 display the relationship between chart position (`pos`, our response) and the categorical variables genre and country.
+
+```{r, fig.width=6, fig.height=2.8}
+ggplot(df_clean, aes(x = reorder(genre, pos), y = pos)) +
+  geom_boxplot(fill = "orange", show.legend = FALSE, alpha = 0.7) +
+  theme_minimal() +
+  scale_y_reverse() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "", x = "Genre", y = "Chart Position")
+```
+
+\begin{center}
+\textbf{Figure 3. Chart Position by Genre}
+\end{center}
+
+K-Pop songs tend to have lower chart positions (more successful) and a relatively small interquartile range, suggesting less variable and more consistent chart performance compared with several other genres like Rock or Hip Hop.
+
+```{r, fig.width=6, fig.height=3}
+ggplot(df_clean, aes(x = reorder(country, pos), y = pos)) +
+  geom_boxplot(fill = "red", show.legend = FALSE, alpha = 0.7) +
+  theme_minimal() +
+  scale_y_reverse() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "", x = "Country", y = "Chart Position")
+```
+
+\begin{center}
+\textbf{Figure 4. Chart Position by Country}
+\end{center}
+
+Songs from South Korea (KR) tend to achieve stronger chart performance, with a small interquartile range. US and GB have a wider spread across the top 200. Countries with too few songs (JM, IT, JP, FR, IE, NO) do not have enough data to estimate their distributions reliably.
+
+```{r, fig.width=8, fig.height=6}
+p1 <- ggplot(df_clean, aes(x = streams, y = pos)) +
+  geom_point(alpha = 0.4, color = "yellow") +
+  geom_smooth(se = FALSE, color = "red") +
+  scale_y_reverse() +
+  labs(title = "Streams vs Chart Position") +
+  theme_minimal()
+
+p2 <- ggplot(df_clean, aes(x = stream_change, y = pos)) +
+  geom_point(color = "lightgreen") +
+  geom_smooth(se = FALSE, color = "red") +
+  scale_y_reverse() +
+  labs(title = "Stream Change vs Chart Position") +
+  theme_minimal()
+
+p3 <- ggplot(df_clean, aes(x = viral_score, y = pos)) +
+  geom_point(color = "lightblue") +
+  geom_smooth(se = FALSE, color = "red") +
+  scale_y_reverse() +
+  labs(title = "Viral Score vs Chart Position") +
+  theme_minimal()
+
+p4 <- ggplot(df_clean, aes(x = `7day`, y = pos)) +
+  geom_point(alpha = 0.4, color = "pink") +
+  geom_smooth(se = FALSE, color = "red") +
+  scale_y_reverse() +
+  labs(title = "7-Day Avg vs Chart Position") +
+  theme_minimal()
+
+p5 <- ggplot(df_clean, aes(x = days, y = pos)) +
+  geom_point(alpha = 0.4, color = "brown") +
+  geom_smooth(se = FALSE, color = "red") +
+  scale_y_reverse() +
+  labs(title = "Days on Chart vs Chart Position") +
+  theme_minimal()
+
+(p1 | p2) / (p3 | p4 | p5)
+```
+
+The plots above show that streams, viral score, and the 7-day average have similar nonlinear relationships with chart position: as they increase, chart position moves toward 1. Stream change is clustered near zero, with a few large losses corresponding to lower chart positions. The relationship between days on chart and chart position is weak. These nonlinear patterns suggest that simple linear relationships may not fully capture the associations, so we evaluate model fit formally rather than relying on visual inspection alone.
+
+# Linear Regression
+
+To begin investigating the relationships between chart position and the available predictors, we first fit a multiple linear regression model. Although chart position is an ordinal and discrete outcome, we temporarily treat it as continuous to obtain a baseline. Linear regression is not the ideal framework for chart position, so we use it as a baseline and check its assumptions through diagnostics before drawing conclusions.
+
+```{r}
+full_model <- lm(pos ~ streams + stream_change + `7day` + viral_score + days + genre + country,
+                 data = df_clean)
+invisible(summary(full_model))
+```
+
+In the full linear regression model, `7day` is highly significant ($p < 0.001$) and `days` is significant ($p < 0.05$). Canada (CA) and Great Britain (GB) are also significant at the 0.05 level, as shown in Table 2. The model achieves an R-squared of 0.7416 and an adjusted R-squared of 0.6931, meaning the predictors explain about 69% of the variation in chart position after accounting for model complexity. `viral_score` is not included in the fitted model due to multicollinearity, as indicated by the "singularities" warning, which suggests it can be expressed as a linear combination of the other predictors.
+
+```{r}
+t_table <- data.frame(
+  Predictor = c("7-day", "Days", "Canada", "Great Britain"),
+  Estimate  = c(-7.182e-06, -9.513e-03, 39.43, 30.43),
+  t_value   = c(-7.806, -2.173, 2.092, 1.991),
+  P_value   = c(9.65e-13, 0.0314, 0.0381, 0.0483)
+)
+kable(t_table, digits = 3, caption = NULL)
+```
+
+\begin{center}
+\textbf{Table 2. T-Test Significant Predictors}
+\end{center}
+
+## AIC and BIC Model Selection
+
+```{r}
+aic_model <- stepAIC(full_model, direction = "both", trace = FALSE)
+invisible(summary(aic_model))
+```
+
+AIC-based model selection removes the categorical variables. In the selected model, `stream_change` and `7day` are statistically significant with small p-values, and the adjusted R-squared is approximately 0.69.
+
+```{r}
+n <- nrow(df_clean)
+bic_model <- stepAIC(full_model, direction = "both", k = log(n), trace = FALSE)
+invisible(summary(bic_model))
+```
+
+BIC-based selection chooses the same predictors as the AIC model, with an R-squared and adjusted R-squared of approximately 0.69.
+
+## Multicollinearity
+
+```{r}
+vif_table <- data.frame(
+  Variable = names(vif(aic_model)),
+  VIF = as.numeric(vif(aic_model))
+)
+kable(vif_table, digits = 3, caption = NULL)
+```
+
+\begin{center}
+\textbf{Table 3. VIF for Reduced Model}
+\end{center}
+
+VIF values between 1 and 5 indicate low multicollinearity. The VIF values here are all close to 1, so the included predictors show minimal multicollinearity. VIF only assesses linear dependence among the predictors in the model, so it does not capture nonlinear relationships or redundancy with excluded variables.
+
+## ANOVA Test
+
+```{r}
+anova_test <- anova(bic_model, full_model)
+kable(anova_test, align = "c", caption = NULL)
+```
+
+\begin{center}
+\textbf{Table 4. ANOVA Table for BIC Model}
+\end{center}
+
+The ANOVA p-value is greater than 0.05, so we fail to reject the null hypothesis. The additional predictors in the full model do not lead to a statistically significant reduction in the residual sum of squares compared with the reduced model. This is somewhat inconsistent with the EDA, where total streams showed a noticeable relationship with chart position, which raises questions about these results. We therefore check whether the linear regression assumptions are reasonably satisfied before drawing strong conclusions.
+
+## Diagnostic Plots
+
+```{r, fig.width=7, fig.height=4}
+final_model <- bic_model
+par(mfrow = c(1, 2))
+plot(final_model, which = c(1, 2))
+par(mfrow = c(1, 1))
+```
+
+The residuals-vs-fitted plot shows evidence of heteroscedasticity, and the Normal Q-Q plot shows heavy-tailed residuals. These violations suggest that the multiple linear regression framework is not fully appropriate for reliable inference in this setting. This motivates the logistic regression approach below.
+
+# Logistic Regression
+
+We reframe chart position as a binary outcome, Top 50 (1) versus bottom 50 (0), and first apply a standard logistic regression model.
+
+```{r}
+df_clean <- df_clean |>
+  mutate(top50 = ifelse(pos <= 50, 1, 0))
+df_clean$top50 <- as.factor(df_clean$top50)
+
+ggplot(df_clean, aes(x = top50, y = streams)) +
+  geom_boxplot() +
+  labs(x = "Top 50 (0 = No, 1 = Yes)", y = "Streams")
+```
+
+\begin{center}
+\textbf{Figure 5. Boxplot Distribution of Streams by Top 50 Status}
+\end{center}
+
+Top 50 songs have substantially higher stream counts, with little overlap between the two groups.
+
+```{r}
+model <- glm(top50 ~ days + stream_change + country + genre + viral_score + `7day` + streams,
+             data = df_clean,
+             family = "binomial")
+```
+
+```{r}
+model <- glm(top50 ~ stream_change + days + genre,
+             data = df_clean,
+             family = binomial())
+```
+
+```{r}
+model <- glm(top50 ~ streams + viral_score + stream_change + days + genre + `7day` + country,
+             data = df_clean,
+             family = binomial(),
+             control = glm.control(maxit = 100))
+```
+
+When we initially fit a standard logistic regression model using all predictors, the model failed to converge and repeatedly produced warnings that "fitted probabilities numerically 0 or 1 occurred." The warnings indicated that the predictors nearly perfectly distinguished Top 50 songs from non-Top 50 songs. Streaming-related variables such as streams, viral score, and average weekly streams, along with certain genre categories, were so strongly associated with Top 50 status that they nearly perfectly separated the two groups. Standard logistic regression therefore appeared to fit the training data exceptionally well but is unlikely to generalize to unseen songs. Figure 5 supports this: Top 50 and non-Top 50 songs show substantial separation in their streaming distributions.
+
+# Ridge-Regularized Logistic Regression
+
+To address the separation problem, we implement a penalized logistic regression using ridge regularization (`glmnet`) with 10-fold cross-validation. Ridge regularization is covered in Section 6.2 of *An Introduction to Statistical Learning with Applications in R* (James et al., 2021). Although it was not formally introduced in this course, it fits the nature of our data well.
+
+The regularization penalty, controlled by $\lambda$, shrinks large coefficient estimates and stabilizes estimation in the presence of strong predictor separation. This trades a small amount of bias for a reduction in variance, which improves generalization. Cross-validation with 10 folds, a standard choice that balances computational cost with reliable estimation, is used to select $\lambda$ and assess performance on unseen data.
+
+```{r}
+# we used an LLM to help with code generation for this part, since it was not covered in class
+library(glmnet)
+set.seed(3)
+
+x <- model.matrix(top50 ~ streams + viral_score + stream_change + days + genre + country,
+                  data = df_clean)[, -1]
+y <- df_clean$top50
+
+# 10 fixed folds, so results are reproducible
+foldid <- sample(rep(1:10, length.out = nrow(x)))
+
+cv_class <- cv.glmnet(x, y, family = "binomial", alpha = 0,
+                      foldid = foldid, type.measure = "class")
+
+lambda_min   <- cv_class$lambda.min
+cv_error     <- min(cv_class$cvm)
+baseline_err <- mean(df_clean$top50 == "1")  # always predicting non-Top 50 misclassifies every Top 50 song
+
+cv_table <- data.frame(
+  Metric = c("Lambda (min)", "10-fold CV misclassification error", "Majority-class baseline error"),
+  Value  = c(round(lambda_min, 4), round(cv_error, 4), round(baseline_err, 4))
+)
+kable(cv_table, digits = 4, caption = NULL)
+```
+
+\begin{center}
+\textbf{Table 5. Cross-Validation Results for Ridge Logistic Regression}
+\end{center}
+
+The optimal penalty parameter is $\lambda_{\min} =$ `r round(lambda_min, 4)`. The ridge-penalized logistic regression achieves a 10-fold cross-validated misclassification error of `r round(100 * cv_error, 1)`%, compared with a majority-class baseline error of `r round(100 * baseline_err, 1)`%. This indicates that the model performs well on data not used in fitting.
+
+The results show that streaming variables collectively provide the strongest predictive signal for chart success. These variables are highly correlated, and ridge regression distributes their shared effect across them rather than identifying a single dominant predictor. Country and genre indicators contribute additional variation, but they should not be interpreted as primary drivers, since they are unevenly represented across groups (for example, 81 songs from the US versus 34 from GB), while the streaming metrics are measured consistently across all songs.
+
+# K-Means Clustering
+
+To explore how a song's genre and country of origin relate to its chart position, we apply k-means clustering to group songs by their streaming behavior. Genre and country are not used to form the clusters; they are examined afterward to characterize the resulting groups. All numeric variables are log-transformed where right-skewed and then scaled to mean 0 and standard deviation 1, so that no single variable dominates the distance calculations.
+
+```{r}
+df_model <- df_clean |>
+  mutate(
+    log_streams = log(streams),
+    log_viral   = log(viral_score),
+    log_7day    = log(`7day`),
+    log_days    = log(days)
+  )
+
+df_scaled <- df_model |>
+  dplyr::select(log_streams, stream_change, log_7day, log_viral, log_days) |>
+  scale()
+
+fviz_nbclust(df_scaled, kmeans, method = "wss") +
+  labs(title = "")
+```
+
+\begin{center}
+\textbf{Figure 6. Elbow Plot: Choosing Number of Clusters}
+\end{center}
+
+The total within-cluster sum of squares bends at $k = 4$, where the rate of decrease slows significantly. Beyond $k = 4$, adding clusters gives diminishing returns, so we select $k = 4$. K-means finds only a local minimum, so we run the algorithm 25 times with random starts and keep the best result (James et al., 2021).
+
+```{r}
+set.seed(3)
+km <- kmeans(df_scaled, centers = 4, nstart = 25)
+df_model <- df_model |> mutate(cluster = as.factor(km$cluster))
+
+fviz_cluster(km, data = df_scaled, geom = "point",
+             ellipse.type = "convex", palette = "jco",
+             ggtheme = theme_minimal(), main = "")
+```
+
+\begin{center}
+\textbf{Figure 7. K-Means Clusters (k = 4)}
+\end{center}
+
+The five scaled streaming variables are projected onto two principal components, Dim1 (61.8%) and Dim2 (30.1%), which together explain approximately 92% of the total variance. The four clusters are well separated with minimal overlap, indicating distinct groupings among songs based on their streaming behavior.
+
+```{r}
+ggplot(df_model, aes(x = cluster, fill = genre)) +
+  geom_bar(position = "fill") +
+  labs(title = "", y = "Proportion")
+```
+
+\begin{center}
+\textbf{Figure 8. Genre Composition by Cluster}
+\end{center}
+
+Cluster 3 is entirely K-Pop, suggesting that K-Pop songs have a very different streaming profile. Clusters 1, 2, and 4 are all mostly Pop, but each has a different mix of other genres. Cluster 1 has a substantial share of Rock and Other, Cluster 2 has more Reggaeton and R&B, and Cluster 4 leans toward Hip Hop and Alternative Rock.
+
+```{r}
+ggplot(df_model, aes(x = cluster, fill = country)) +
+  geom_bar(position = "fill") +
+  labs(title = "", y = "Proportion")
+```
+
+\begin{center}
+\textbf{Figure 9. Country Composition by Cluster}
+\end{center}
+
+Cluster 3 is entirely KR (South Korea), which matches its K-Pop genre composition. Cluster 1 is heavily US with some KR presence. Cluster 2 is mostly US with a larger PR (Puerto Rico) component, which likely reflects its Reggaeton artists. Cluster 4 is mostly US and GB.
+
+```{r}
+ggplot(df_model, aes(x = cluster, y = pos, fill = cluster)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(y = "Chart Position (lower = better)")
+```
+
+\begin{center}
+\textbf{Figure 10. Chart Position by Cluster}
+\end{center}
+
+Cluster 3 has the highest chart positions, with a median near 10, making it the strongest performing group. Cluster 2 has a median near 30. Cluster 1 is in the middle, with a median near 110. Cluster 4 has the lowest performance, with a median near 170.
+
+# Conclusion
+
+Overall, this project looked at what makes a song rank highly on Spotify's charts. Across all three methods, streaming volume and weekly momentum emerged as the strongest indicators of chart success. In the linear regression model, the 7-day streaming average and stream change were the most significant predictors. The logistic regression showed that streams, viral score, and the 7-day average were so closely tied to Top 50 status that they nearly perfectly separated the two groups. With ridge regularization, the model reached a 10-fold cross-validated misclassification error of `r round(100 * cv_error, 1)`%, compared with a majority-class baseline of `r round(100 * baseline_err, 1)`%. The clustering analysis showed that songs with similar streaming patterns group together, and that these groups line up with genre and country. K-Pop songs from South Korea were the standout group, consistently ranking at the top of the charts.
+
+For artists and record labels, these findings suggest that maintaining high streaming volume and weekly momentum are the most important factors in reaching the top of the Spotify charts. Future work could explore social media activity, playlist placements, or release timing to get a fuller picture of what drives chart success.
