@@ -1,0 +1,61 @@
+---
+title: "What Drives Spotify Top-Chart Performance?"
+author: ""
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## Project goal
+
+Explore which track characteristics are associated with stronger Spotify chart performance. The analysis should distinguish association from causation and document the source and time period of every dataset used.
+
+## Data
+
+Place a CSV of chart observations at `data/spotify_top_charts.csv`. Update the path and column names below to match the dataset. Useful fields may include chart date, track, artist, chart position, streams, and audio features such as danceability, energy, and tempo.
+
+```{r load-data}
+data_path <- "data/spotify_top_charts.csv"
+
+if (!file.exists(data_path)) {
+  stop("Add the chart CSV at data/spotify_top_charts.csv, then knit this report.")
+}
+
+charts <- read.csv(data_path, stringsAsFactors = FALSE)
+head(charts)
+```
+
+## Prepare and inspect
+
+Check the available fields, missing values, and the period covered before choosing a performance measure.
+
+```{r inspect-data}
+names(charts)
+str(charts)
+colSums(is.na(charts))
+```
+
+## Explore chart performance
+
+Choose a response variable that exists in the source data. For example, lower chart position generally indicates better performance, while stream counts increase with performance. State the interpretation clearly before comparing tracks.
+
+```{r summary}
+# Replace `streams` with an appropriate numeric measure from your dataset.
+if ("streams" %in% names(charts)) {
+  summary(charts$streams)
+}
+```
+
+## Questions to investigate
+
+- How does chart performance vary over time?
+- Are audio features associated with chart position or streams?
+- Do patterns differ by artist, genre, or market?
+- How sensitive are the findings to repeated observations of the same track?
+
+## Findings and limitations
+
+Summarize the main results here after analysis. Note data coverage, missing values, selection effects, and other limitations. Observational chart data can reveal associations, not prove that a particular feature causes a song to chart.
